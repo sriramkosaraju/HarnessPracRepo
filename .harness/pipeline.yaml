@@ -1,0 +1,2 @@
+cd ~/sriram/HarnessPracRepo
+pbpaste > .harness/pipeline.yaml
