@@ -10,6 +10,7 @@ MESSAGES = [
     "Every deploy is a rehearsal for rollback.",
     "If it isn't monitored, it isn't in production.",
     "Promote the same build, never rebuild.",
+    "second one.",
     "Automate the boring parts.",
 ]
 
