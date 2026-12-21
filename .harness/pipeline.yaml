@@ -1,2 +1,198 @@
-cd ~/sriram/HarnessPracRepo
-pbpaste > .harness/pipeline.yaml
+pipeline:
+  name: random-message
+  clone:
+    enabled: false
+  stages:
+    - id: build
+      name: Build
+      runtime: cloud
+      env:
+        GHCR_TOKEN: <+secrets.getValue("github_pat")>
+      steps:
+        - id: test_build_push
+          name: Test build and push
+          run:
+            script: |
+              set -e
+              git clone https://github.com/sriramkosaraju/HarnessPracRepo.git src
+              cd src
+              python3 -m venv .venv
+              . .venv/bin/activate
+              pip install -q -r requirements.txt
+              pytest -q
+              deactivate
+              TAG=<+pipeline.sequenceId>
+              echo "$GHCR_TOKEN" | docker login ghcr.io -u sriramkosaraju --password-stdin
+              docker run --privileged --rm tonistiigi/binfmt --install arm64
+              docker buildx create --use
+              docker buildx build --platform linux/amd64,linux/arm64 \
+                -t ghcr.io/sriramkosaraju/random-message:$TAG --push .
+    - id: deploy_dev
+      name: Deploy Dev
+      env:
+        ENV_NAME: dev
+        TAG: <+pipeline.sequenceId>
+      steps:
+        - id: kubectl_deploy
+          name: Deploy and smoke test
+          run:
+            container:
+              image: bitnami/kubectl:latest
+              connector: dockerhub
+            script: |
+              set -e
+              IMAGE=ghcr.io/sriramkosaraju/random-message:$TAG
+              cat <<EOF | kubectl apply -n random-message -f -
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: random-message
+              spec:
+                replicas: 2
+                selector:
+                  matchLabels: {app: random-message}
+                template:
+                  metadata:
+                    labels: {app: random-message}
+                  spec:
+                    imagePullSecrets: [{name: ghcr-pull}]
+                    containers:
+                      - name: app
+                        image: $IMAGE
+                        ports: [{containerPort: 8080}]
+                        env:
+                          - {name: APP_VERSION, value: "$TAG"}
+                          - {name: ENV_NAME, value: "$ENV_NAME"}
+                        readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+                        livenessProbe: {httpGet: {path: /healthz, port: 8080}}
+              ---
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: random-message
+              spec:
+                selector: {app: random-message}
+                ports: [{port: 80, targetPort: 8080}]
+              ---
+              apiVersion: networking.k8s.io/v1
+              kind: Ingress
+              metadata:
+                name: random-message
+              spec:
+                rules:
+                  - http:
+                      paths:
+                        - path: /
+                          pathType: Prefix
+                          backend: {service: {name: random-message, port: {number: 80}}}
+              EOF
+              if ! kubectl -n random-message rollout status deployment/random-message --timeout=180s; then
+                echo "rollout failed, rolling back"; kubectl -n random-message rollout undo deployment/random-message; exit 1
+              fi
+              BODY=$(kubectl get --raw /api/v1/namespaces/random-message/services/random-message:80/proxy/message)
+              echo "$BODY"
+              echo "$BODY" | grep -q "\"version\":\"$TAG\"" || { echo "smoke test failed, rolling back"; kubectl -n random-message rollout undo deployment/random-message; exit 1; }
+              echo "smoke test passed"
+      runtime:
+        kubernetes:
+          namespace: random-message
+          connector: k8s_dev
+        delegate:
+          - dev-delegate
+      platform:
+        os: linux
+        arch: arm64
+    - name: Approve Prod
+      runtime: cloud
+      id: Approve_Prod
+      steps:
+        - name: Prod approval
+          approval:
+            with:
+              message: Dev is healthy. Promote to Prod?
+              execution-details: true
+              auto-reject: false
+              user-groups:
+                - _project_all_users
+              approvers-min-count: 1
+              block-executor: false
+              auto-approve: false
+              inputs:
+                {}
+            uses: harness
+          id: Prod_approval
+    - id: deploy_prod
+      name: Deploy Prod
+      env:
+        ENV_NAME: prod
+        TAG: <+pipeline.sequenceId>
+      steps:
+        - id: kubectl_deploy
+          name: Deploy and smoke test
+          run:
+            container:
+              image: bitnami/kubectl:latest
+              connector: dockerhub
+            script: |
+              set -e
+              IMAGE=ghcr.io/sriramkosaraju/random-message:$TAG
+              cat <<EOF | kubectl apply -n random-message -f -
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: random-message
+              spec:
+                replicas: 2
+                selector:
+                  matchLabels: {app: random-message}
+                template:
+                  metadata:
+                    labels: {app: random-message}
+                  spec:
+                    imagePullSecrets: [{name: ghcr-pull}]
+                    containers:
+                      - name: app
+                        image: $IMAGE
+                        ports: [{containerPort: 8080}]
+                        env:
+                          - {name: APP_VERSION, value: "$TAG"}
+                          - {name: ENV_NAME, value: "$ENV_NAME"}
+                        readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+                        livenessProbe: {httpGet: {path: /healthz, port: 8080}}
+              ---
+              apiVersion: v1
+              kind: Service
+              metadata:
+                name: random-message
+              spec:
+                selector: {app: random-message}
+                ports: [{port: 80, targetPort: 8080}]
+              ---
+              apiVersion: networking.k8s.io/v1
+              kind: Ingress
+              metadata:
+                name: random-message
+              spec:
+                rules:
+                  - http:
+                      paths:
+                        - path: /
+                          pathType: Prefix
+                          backend: {service: {name: random-message, port: {number: 80}}}
+              EOF
+              if ! kubectl -n random-message rollout status deployment/random-message --timeout=180s; then
+                echo "rollout failed, rolling back"; kubectl -n random-message rollout undo deployment/random-message; exit 1
+              fi
+              BODY=$(kubectl get --raw /api/v1/namespaces/random-message/services/random-message:80/proxy/message)
+              echo "$BODY"
+              echo "$BODY" | grep -q "\"version\":\"$TAG\"" || { echo "smoke test failed, rolling back"; kubectl -n random-message rollout undo deployment/random-message; exit 1; }
+              echo "smoke test passed"
+      runtime:
+        kubernetes:
+          namespace: random-message
+          connector: k8s_prod
+        delegate:
+          - prod-delegate
+      platform:
+        os: linux
+        arch: arm64
