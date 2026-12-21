@@ -11,6 +11,7 @@ MESSAGES = [
     "If it isn't monitored, it isn't in production.",
     "Promote the same build, never rebuild.",
     "second one.",
+    "test chech.",
     "Automate the boring parts.",
 ]
 
